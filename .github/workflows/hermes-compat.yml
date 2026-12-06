@@ -1,0 +1,32 @@
+name: Hermes compatibility
+
+on:
+  schedule:
+    - cron: '0 8 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compat:
+    name: Check plugin against Hermes release and main
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Install dependencies and run compatibility check
+        run: |
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          git clone --quiet --depth 1 https://github.com/NousResearch/hermes-agent.git "$tmp/hermes-agent"
+          uv venv "$tmp/venv" --python 3.14
+          uv pip install --python "$tmp/venv/bin/python" -r plugin/requirements-dev.txt
+          uv export --directory "$tmp/hermes-agent" --frozen --no-dev --no-hashes --no-emit-project -o "$tmp/hermes-reqs.txt"
+          uv pip install --python "$tmp/venv/bin/python" --no-deps -r "$tmp/hermes-reqs.txt"
+          "$tmp/venv/bin/python" tools/hermes_compat.py

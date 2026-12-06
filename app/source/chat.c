@@ -90,12 +90,20 @@ static void msg_free(Msg *m)
 static Msg *msg_new(Role role)
 {
     Msg *m = calloc(1, sizeof *m);
+    if (!m) {
+        log_printf("chat: out of memory");
+        return NULL;
+    }
     m->role = role;
     m->final = true;
     m->dirty = true;
     m->local_time = time(NULL);
     m->born = osGetTime();
     set_text(m, "", 0);
+    if (!m->text) {
+        free(m);
+        return NULL;
+    }
     return m;
 }
 
@@ -172,6 +180,7 @@ void chat_free(Chat *c)
 Msg *chat_add_user(Chat *c, const char *text, uint32_t req_id)
 {
     Msg *m = msg_new(R_USER);
+    if (!m) return NULL;
     set_text(m, text, strlen(text));
     reveal_all(m);
     m->req_id = req_id;
@@ -195,6 +204,7 @@ void chat_notice(Chat *c, const char *fmt, ...)
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
     Msg *m = msg_new(R_SYSTEM);
+    if (!m) return;
     set_text(m, buf, strlen(buf));
     reveal_all(m);
     push(c, m);
@@ -215,6 +225,7 @@ static void finish_tools(Chat *c)
 static void prompt_card(Chat *c, const char *kind, const char *id, const char *text)
 {
     Msg *m = msg_new(R_PROMPT);
+    if (!m) return;
     snprintf(m->mid, sizeof m->mid, "%s:%s", kind, id);
     set_text(m, text, strlen(text));
     push(c, m);
@@ -248,6 +259,7 @@ void chat_handle(Chat *c, json_t *msg)
             m = msg_new(!strcmp(role, "assistant") && (!kind[0] || !strcmp(kind, "reply") || !strcmp(kind, "cron"))
                             ? R_ASSISTANT
                             : R_SYSTEM);
+            if (!m) return;
             snprintf(m->mid, sizeof m->mid, "%s", mid);
             push(c, m);
         }
@@ -310,6 +322,7 @@ void chat_handle(Chat *c, json_t *msg)
         const char *state = jstr(msg, "state"), *text = jstr(msg, "text");
         if (!strcmp(state, "start")) {
             Msg *m = msg_new(R_TOOL);
+            if (!m) return;
             set_text(m, text[0] ? text : "Working", strlen(text[0] ? text : "Working"));
             m->running = true;
             m->t0 = osGetTime();
@@ -462,6 +475,7 @@ void chat_load_history(Chat *c, json_t *items, long tz_off)
         for (int k = 0; k < c->n && !dup; k++) dup = !strcmp(c->m[k]->text, text);
         if (dup) continue;
         Msg *m = msg_new(!strcmp(role, "user") ? R_USER : !strcmp(role, "tool") ? R_TOOL : R_ASSISTANT);
+        if (!m) break;
         mid_of(it, m->mid);
         set_text(m, text, strlen(text));
         set_spans(m, json_object_get(it, "spans"));
