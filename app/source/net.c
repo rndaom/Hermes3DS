@@ -128,6 +128,7 @@ static void emit_state(NetState st, int retry_s, const char *detail)
 
 static void push_cmd(Cmd *c)
 {
+    if (!c) return;
     while (!queue_push(&cmds, c)) svcSleepThread(5 * 1000000LL);
     LightEvent_Signal(&cmd_signal);
 }
@@ -135,6 +136,10 @@ static void push_cmd(Cmd *c)
 static Cmd *new_cmd(CmdKind kind)
 {
     Cmd *c = calloc(1, sizeof *c);
+    if (!c) {
+        log_printf("net: out of memory, dropped command %d", (int)kind);
+        return NULL;
+    }
     c->kind = kind;
     return c;
 }
@@ -430,6 +435,7 @@ static bool online_command(Cmd *c)
 }
 
 static bool quit_requested;
+static bool quitting(void) { return __atomic_load_n(&quit_requested, __ATOMIC_ACQUIRE); }
 
 // A message whose send failed; it goes out first on the next connection (the server dropped the partial frame).
 static Out *unsent;
@@ -619,7 +625,7 @@ static bool idle_wait(int ms)
             break;
         }
         case CMD_WAKE: retry_now = true; break;
-        case CMD_QUIT: quit_requested = true; break;
+        case CMD_QUIT: __atomic_store_n(&quit_requested, true, __ATOMIC_RELEASE); break;
         }
         free(c);
     }
@@ -629,10 +635,10 @@ static bool idle_wait(int ms)
 static void worker(void *arg)
 {
     int failures = 0;
-    while (!quit_requested && !conn_abort) {
+    while (!quitting() && !conn_abort) {
         if (!want_online) {
             emit_state(NET_OFFLINE, 0, NULL);
-            while (!want_online && !quit_requested) idle_wait(-1);
+            while (!want_online && !quitting()) idle_wait(-1);
             failures = 0;
             continue;
         }
@@ -673,7 +679,7 @@ static void worker(void *arg)
             conn_close(&conn);
             want_online = false;
             emit_state(NET_REFUSED, 0, detail);
-            while (!want_online && !quit_requested) idle_wait(-1);
+            while (!want_online && !quitting()) idle_wait(-1);
             continue;
         }
         failures++;
@@ -684,7 +690,7 @@ static void worker(void *arg)
         int wait_s = BACKOFF[failures - 1 < 4 ? failures - 1 : 4];
         emit_state(NET_WAITING, wait_s, conn_err_text(rc));
         u64 until = osGetTime() + (u64)wait_s * 1000;
-        while (want_online && !quit_requested) {
+        while (want_online && !quitting()) {
             s64 left = (s64)(until - osGetTime());
             if (left <= 0) break;
             if (idle_wait((int)left)) {  // woke from sleep or a new target: retry now
@@ -715,7 +721,13 @@ void net_exit(void)
 {
     if (!thread) return;
     conn_abort = 1;  // ends any connect, TLS or handshake wait the worker is in
-    push_cmd(new_cmd(CMD_QUIT));
+    Cmd *c = new_cmd(CMD_QUIT);
+    if (c) {
+        push_cmd(c);
+    } else {
+        __atomic_store_n(&quit_requested, true, __ATOMIC_RELEASE);
+        LightEvent_Signal(&cmd_signal);
+    }
     // No overall timeout: threadFree on a running thread is a no-op, and the worker must be gone before socExit.
     // Only a DNS lookup can still hold it for a while. Free the events it queues meanwhile so it never waits on
     // a full queue the UI no longer reads. A join that timed out returns 0x09401BFE, which is not R_FAILED: only
@@ -736,6 +748,7 @@ void net_exit(void)
 void net_connect(const ServerInfo *s)
 {
     Cmd *c = new_cmd(CMD_CONNECT);
+    if (!c) return;
     c->server = *s;
     push_cmd(c);
 }
@@ -746,6 +759,7 @@ void net_wake(void) { push_cmd(new_cmd(CMD_WAKE)); }
 void net_pair(const ServerInfo *s, const uint8_t *token, size_t token_len)
 {
     Cmd *c = new_cmd(CMD_PAIR);
+    if (!c) return;
     c->server = *s;
     c->token_len = token_len < sizeof c->token ? token_len : sizeof c->token;
     memcpy(c->token, token, c->token_len);
@@ -755,6 +769,7 @@ void net_pair(const ServerInfo *s, const uint8_t *token, size_t token_len)
 void net_discover(const char *target_addr)
 {
     Cmd *c = new_cmd(CMD_DISCOVER);
+    if (!c) return;
     if (target_addr) snprintf(c->target, sizeof c->target, "%s", target_addr);
     push_cmd(c);
 }

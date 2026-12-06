@@ -339,6 +339,13 @@ void app_send_media(const char *id, uint8_t *data, size_t len, const char *mime,
     }
     uint32_t local = next_id();
     Msg *m = chat_add_user(app.chat, text ? text : "", 0);
+    if (!m) {
+        free(data);
+        json_decref(attach);
+        json_decref(fields);
+        app_toast("Couldn't send that");
+        return;
+    }
     m->local_id = local;
     m->attach = json_pack("[o]", attach);
     snprintf(m->upload_id, sizeof m->upload_id, "%s", id);

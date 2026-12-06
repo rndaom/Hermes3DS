@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plugin-tests:
+    name: Plugin tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: plugin/requirements-dev.txt
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r plugin/requirements-dev.txt
+      - name: Run plugin tests
+        working-directory: plugin
+        run: python -m pytest -v
+      - name: Check Python bytecode compilation
+        run: python -m compileall -q plugin tools
+
+  host-c-tests:
+    name: Host C tests and cppcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libturbojpeg0-dev cppcheck pkg-config xz-utils curl ca-certificates
+          curl -fsSL https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz \
+            | sudo tar -xJ --wildcards '*/bin/ffmpeg' --strip-components=2 -C /usr/local/bin
+      - name: Run host C tests
+        run: ./app/test/run_tests.sh
+      - name: Run cppcheck
+        run: cppcheck --error-exitcode=1 --enable=warning --suppress=uninitvar --suppress=uninitdata app/source/
+
+  build-3ds:
+    name: Build 3DS app
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm:latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: devkitPro/libctru
+          ref: 62b7c42c88b1ee837f513358409d2e5c8f9001a9 # v2.7.1
+          path: .libctru
+          persist-credentials: false
+      - name: Install libctru v2.7.1
+        run: make -C .libctru/libctru -j"$(nproc)" install
+      - name: Build 3DS binary
+        run: |
+          make -C app -j"$(nproc)"
+          test -s app/hermes3ds.3dsx
+          test -s app/hermes3ds.smdh
+          test -s app/hermes3ds.elf
